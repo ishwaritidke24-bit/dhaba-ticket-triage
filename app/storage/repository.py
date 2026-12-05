@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -57,7 +58,7 @@ class TriageRepository:
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS triage_records (
@@ -176,7 +177,7 @@ class TriageRepository:
 
     def is_purchase_refunded(self, purchase_id: str) -> bool:
         """Check whether a purchase_id already has a committed refund in the ledger."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT 1 FROM refund_ledger WHERE purchase_id = ?;",
                 (purchase_id,),
@@ -322,6 +323,6 @@ class TriageRepository:
 
     def count_refunds(self) -> int:
         """Helper for diagnostics and testing."""
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM refund_ledger;").fetchone()
             return int(row["cnt"]) if row else 0
