@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.logging_utils import get_logger, log_triage_event, redact_sensitive_text
+from app.logging_utils import (
+    _PIIRedactionFilter,
+    get_logger,
+    log_triage_event,
+    redact_sensitive_text,
+)
 from app.main import create_app
 
 
@@ -40,6 +46,7 @@ def test_no_pii_or_company_identifiers_logged_across_all_tickets(tmp_path: Path)
 
     logger = get_logger("dhaba.triage.test_pii")
     handler = _MemoryLogHandler()
+    handler.addFilter(_PIIRedactionFilter())
     logger.handlers.clear()
     logger.addHandler(handler)
 
@@ -53,6 +60,11 @@ def test_no_pii_or_company_identifiers_logged_across_all_tickets(tmp_path: Path)
         assert resp.status_code == 200
 
     assert len(handler.lines) == len(tickets)
+    for line in handler.lines:
+        parsed = json.loads(line)
+        # Ensure UUID request_id is never corrupted by phone/number redaction
+        uuid.UUID(parsed["request_id"])
+
     joined_logs = "\n".join(handler.lines)
 
     forbidden_tokens = [
@@ -76,6 +88,7 @@ def test_no_pii_or_company_identifiers_logged_across_all_tickets(tmp_path: Path)
 def test_allowlist_drops_unapproved_fields_and_redacts_errors() -> None:
     logger = get_logger("dhaba.triage.test_allowlist")
     handler = _MemoryLogHandler()
+    handler.addFilter(_PIIRedactionFilter())
     logger.handlers.clear()
     logger.addHandler(handler)
 
@@ -96,3 +109,32 @@ def test_allowlist_drops_unapproved_fields_and_redacts_errors() -> None:
     assert "[REDACTED_GSTIN]" in line
     assert "[REDACTED_EMAIL]" in line
     assert "REDACT" in redact_sensitive_text("PAN ABCDE1234F")
+
+
+def test_redaction_filter_preserves_uuids_while_scrubbing_pii() -> None:
+    logger = get_logger("dhaba.triage.test_uuid_preserve")
+    handler = _MemoryLogHandler()
+    handler.addFilter(_PIIRedactionFilter())
+    logger.handlers.clear()
+    logger.addHandler(handler)
+
+    # All-digit middle and trailing UUID segments must stay intact
+    sample_uuid = "4eb0ab35-6358-4938-9102-123456789012"
+    logger.info(
+        "request_id=%s phone=+91 9876543210 gstin=29ABCDE1234F1Z5 email=rahul@acme.in",
+        sample_uuid,
+    )
+    # Also verify direct formatting where UUID is already embedded in record.msg
+    logger.info(
+        f"request_id={sample_uuid} phone=+91 9876543210 gstin=29ABCDE1234F1Z5 email=rahul@acme.in"
+    )
+
+    assert len(handler.lines) == 2
+    line = handler.lines[1]
+    assert sample_uuid in line
+    assert "9876543210" not in line
+    assert "29ABCDE1234F1Z5" not in line
+    assert "rahul@acme.in" not in line
+    assert "[REDACTED_PHONE]" in line
+    assert "[REDACTED_GSTIN]" in line
+    assert "[REDACTED_EMAIL]" in line

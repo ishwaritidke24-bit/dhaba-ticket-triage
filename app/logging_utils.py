@@ -9,10 +9,14 @@ from typing import Any
 
 # Secondary regex scrubbers for diagnostic/error strings.
 # Primary protection is the strict allowlist: ticket subject/body/reply are never logged.
+_UUID_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
 _GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", re.IGNORECASE)
 _PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s-]{8,14}\d)(?!\w)")
+_PHONE_RE = re.compile(r"(?<![\w-])(?:\+?\d[\d\s-]{8,14}\d)(?![\w-])")
 _LONG_DIGIT_RE = re.compile(r"\b\d{10,18}\b")
 
 _ALLOWED_LOG_FIELDS = frozenset(
@@ -39,13 +43,28 @@ _ALLOWED_LOG_FIELDS = frozenset(
 )
 
 
-def redact_sensitive_text(value: str, max_len: int = 160) -> str:
-    """Scrub common identifiers (GSTIN, PAN, email, phone) from diagnostic text."""
-    scrubbed = _GSTIN_RE.sub("[REDACTED_GSTIN]", value)
+def _scrub_segment(segment: str) -> str:
+    scrubbed = _GSTIN_RE.sub("[REDACTED_GSTIN]", segment)
     scrubbed = _PAN_RE.sub("[REDACTED_PAN]", scrubbed)
     scrubbed = _EMAIL_RE.sub("[REDACTED_EMAIL]", scrubbed)
     scrubbed = _PHONE_RE.sub("[REDACTED_PHONE]", scrubbed)
     scrubbed = _LONG_DIGIT_RE.sub("[REDACTED_NUMBER]", scrubbed)
+    return scrubbed
+
+
+def redact_sensitive_text(value: str, max_len: int = 160) -> str:
+    """Scrub common identifiers (GSTIN, PAN, email, phone) while preserving UUID correlation IDs."""
+    parts: list[str] = []
+    last_idx = 0
+    for match in _UUID_RE.finditer(value):
+        if match.start() > last_idx:
+            parts.append(_scrub_segment(value[last_idx : match.start()]))
+        parts.append(match.group(0))
+        last_idx = match.end()
+    if last_idx < len(value):
+        parts.append(_scrub_segment(value[last_idx:]))
+
+    scrubbed = "".join(parts)
     if len(scrubbed) > max_len:
         scrubbed = scrubbed[:max_len] + "...[TRUNCATED]"
     return scrubbed
@@ -63,6 +82,8 @@ class _PIIRedactionFilter(logging.Filter):
 def get_logger(name: str = "dhaba.triage") -> logging.Logger:
     """Return a configured JSON-line logger with PII redaction filter attached."""
     logger = logging.getLogger(name)
+    if not any(isinstance(f, _PIIRedactionFilter) for f in logger.filters):
+        logger.addFilter(_PIIRedactionFilter())
     if not logger.handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(message)s"))

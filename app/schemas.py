@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 
 class PurchaseType(str, Enum):
@@ -99,10 +101,10 @@ class LLMTriageProposal(BaseModel):
     category: TicketCategory
     severity: SeverityLevel
     user_language: UserLanguage
-    refund_requested: bool
-    reply_draft: str = Field(min_length=1, max_length=2000)
-    model_confidence: float = Field(ge=0.0, le=1.0)
-    ambiguity_notes: str = Field(default="", max_length=500)
+    refund_requested: StrictBool
+    reply_draft: Annotated[StrictStr, Field(min_length=1, max_length=2000)]
+    model_confidence: Annotated[StrictFloat | StrictInt, Field(ge=0.0, le=1.0)]
+    ambiguity_notes: Annotated[StrictStr, Field(max_length=500)] = ""
 
 
 class TriageResponse(BaseModel):
