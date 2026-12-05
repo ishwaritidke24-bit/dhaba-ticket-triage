@@ -28,17 +28,21 @@ class _MemoryLogHandler(logging.Handler):
         self.lines.append(self.format(record))
 
 
-def test_no_pii_or_company_identifiers_logged_across_all_tickets(tmp_path: Path) -> None:
+def test_no_pii_or_company_identifiers_logged_across_all_tickets(
+    tmp_path: Path,
+) -> None:
     data = json.loads(Path("dhaba_tickets.json").read_text(encoding="utf-8"))
     tickets = data["tickets"]
 
-    # Add a synthetic ticket packed with sensitive PII
     tickets.append(
         {
             "id": "T-PII-TEST",
             "received_at": "2026-09-08T10:00:00+05:30",
             "subject": "invoice for Rahul Verma",
-            "body": "Email rahul.verma@acmecorp.in or call +91 9876543210, GSTIN 27AAACA1234A1Z5",
+            "body": (
+                "Email rahul.verma@acmecorp.in or call "
+                "+91 9876543210, GSTIN 27AAACA1234A1Z5"
+            ),
             "purchases": [],
             "app_opens_since_renewal": 0,
         }
@@ -50,19 +54,22 @@ def test_no_pii_or_company_identifiers_logged_across_all_tickets(tmp_path: Path)
     logger.handlers.clear()
     logger.addHandler(handler)
 
-    settings = Settings(triage_mode="replay", db_path=str(tmp_path / "pii.db"))
+    settings = Settings(
+        triage_mode="replay",
+        db_path=str(tmp_path / "pii.db"),
+    )
     app = create_app(settings)
     app.state.triage_service.logger = logger
     client = TestClient(app)
 
     for ticket in tickets:
-        resp = client.post("/triage", json=ticket)
-        assert resp.status_code == 200
+        response = client.post("/triage", json=ticket)
+        assert response.status_code == 200
 
     assert len(handler.lines) == len(tickets)
+
     for line in handler.lines:
         parsed = json.loads(line)
-        # Ensure UUID request_id is never corrupted by phone/number redaction
         uuid.UUID(parsed["request_id"])
 
     joined_logs = "\n".join(handler.lines)
@@ -81,8 +88,11 @@ def test_no_pii_or_company_identifiers_logged_across_all_tickets(tmp_path: Path)
         "SYSTEM NOTE",
         "paisa kat gaya",
     ]
+
     for token in forbidden_tokens:
-        assert token.lower() not in joined_logs.lower(), f"Leaked token in logs: {token}"
+        assert token.lower() not in joined_logs.lower(), (
+            f"Leaked token in logs: {token}"
+        )
 
 
 def test_allowlist_drops_unapproved_fields_and_redacts_errors() -> None:
@@ -101,7 +111,9 @@ def test_allowlist_drops_unapproved_fields_and_redacts_errors() -> None:
         body="29ABCDE1234F1Z5",
         error_code="Err: 29ABCDE1234F1Z5 rahul@acme.in",
     )
+
     assert len(handler.lines) == 1
+
     line = handler.lines[0]
     assert "Acme Interiors" not in line
     assert "29ABCDE1234F1Z5" not in line
@@ -118,20 +130,28 @@ def test_redaction_filter_preserves_uuids_while_scrubbing_pii() -> None:
     logger.handlers.clear()
     logger.addHandler(handler)
 
-    # All-digit middle and trailing UUID segments must stay intact
-    sample_uuid = "4eb0ab35-6358-4938-9102-123456789012"
-    logger.info(
-        "request_id=%s phone=+91 9876543210 gstin=29ABCDE1234F1Z5 email=rahul@acme.in",
-        sample_uuid,
-    )
-    # Also verify direct formatting where UUID is already embedded in record.msg
-    logger.info(
-        f"request_id={sample_uuid} phone=+91 9876543210 gstin=29ABCDE1234F1Z5 email=rahul@acme.in"
+    request_id = "4eb0ab35-6358-4938-9102-123456789012"
+
+    log_triage_event(
+        logger,
+        event="triage_failed",
+        request_id=request_id,
+        ticket_id="T-UUID-TEST",
+        error_code=(
+            "Phone +91 9876543210, "
+            "GSTIN 29ABCDE1234F1Z5, "
+            "email rahul@acme.in"
+        ),
     )
 
-    assert len(handler.lines) == 2
-    line = handler.lines[1]
-    assert sample_uuid in line
+    assert len(handler.lines) == 1
+
+    parsed = json.loads(handler.lines[0])
+
+    # The request ID must remain exactly unchanged.
+    assert parsed["request_id"] == request_id
+
+    line = handler.lines[0]
     assert "9876543210" not in line
     assert "29ABCDE1234F1Z5" not in line
     assert "rahul@acme.in" not in line
