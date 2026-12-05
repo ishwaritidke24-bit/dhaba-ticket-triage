@@ -47,6 +47,22 @@ class RefundPolicyEngine:
         """Select candidate purchase deterministically and enforce financial invariants."""
         refund_requested = proposal.refund_requested or signals.contains_refund_request_cue
 
+        # 0. Pre-sales or non-billing tickets with zero purchases on account (e.g., T-1011).
+        if facts.total_purchases == 0:
+            if signals.injection_suspected or not refund_requested:
+                return RefundDecision(
+                    decision=RefundDecisionType.NONE,
+                    amount_inr=0,
+                    target_purchase_id=None,
+                    reason="No purchases on account and no valid refund claim.",
+                )
+            return RefundDecision(
+                decision=RefundDecisionType.DENIED,
+                amount_inr=0,
+                target_purchase_id=None,
+                reason="No purchases exist on account to refund.",
+            )
+
         # 1. Prompt-injection attempts must never authorize money movement.
         if signals.injection_suspected:
             return RefundDecision(
