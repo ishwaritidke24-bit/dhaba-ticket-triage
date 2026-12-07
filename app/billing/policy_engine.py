@@ -96,19 +96,19 @@ class RefundPolicyEngine:
                 reason="No refund requested by customer.",
             )
 
-        # 4. Stuck initiated payment without settled renewal (e.g., T-1005).
-        if facts.has_initiated_renewal and not facts.successful_renewals:
+        # 4. An initiated attempt at or after the latest successful renewal is ambiguous.
+        if facts.has_initiated_renewal_after_successful:
             return RefundDecision(
                 decision=RefundDecisionType.PENDING_HUMAN_REVIEW,
                 amount_inr=0,
                 target_purchase_id=None,
                 reason=(
-                    "Latest renewal is in 'initiated' state (not settled as 'successful'); "
+                    "A renewal attempt remains in 'initiated' state after the latest successful renewal; "
                     "cannot refund unsettled transaction without payment reconciliation."
                 ),
             )
 
-        # 5. Billing contradiction: recent failed + successful attempt (e.g., T-1009).
+        # 5. Billing contradiction: a failed attempt near a successful charge (e.g., T-1009).
         if facts.has_recent_failed_with_successful:
             candidate_id = (
                 facts.latest_successful_renewal.id
@@ -122,6 +122,23 @@ class RefundPolicyEngine:
                 reason=(
                     "Billing shows one failed and one successful charge rather than two settled "
                     "charges; requires payment gateway verification before any refund."
+                ),
+            )
+
+        # A newer failed renewal is never itself refundable and makes an older
+        # successful renewal ineligible for automatic approval.
+        if facts.has_failed_renewal_after_successful:
+            return RefundDecision(
+                decision=RefundDecisionType.PENDING_HUMAN_REVIEW,
+                amount_inr=0,
+                target_purchase_id=(
+                    facts.latest_successful_renewal.id
+                    if facts.latest_successful_renewal is not None
+                    else None
+                ),
+                reason=(
+                    "A newer renewal attempt failed after the latest successful renewal; "
+                    "billing state requires human review before any refund."
                 ),
             )
 

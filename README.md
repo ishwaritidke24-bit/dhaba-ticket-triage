@@ -24,14 +24,26 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
+If `.venv` already exists, do not run `python -m venv .venv` again. In PowerShell, use the existing interpreter directly (activation is optional):
+```powershell
+Set-Location D:\Propel
+.\.venv\Scripts\python.exe --version
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe scripts\run_all_tickets.py
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In another PowerShell window, the interactive API docs are at `http://127.0.0.1:8000/docs`. `/health` is the health endpoint and `/triage` is the ticket API; `/` and `/favicon.ico` are not application routes and may return 404.
+
 ### 2. Install the package and test dependencies
 ```bash
-pip install -e ".[dev]"
+python -m pip install -e ".[dev]"
 ```
 
 ### 3. Run the automated test suite (offline replay mode)
 ```bash
-pytest -v
+python -m pytest -v
 ```
 
 ### 4. Run all 12 provided tickets through `POST /triage`
@@ -41,7 +53,7 @@ python scripts/run_all_tickets.py
 
 ### 5. Start the HTTP server and send a sample request
 ```bash
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 In a second terminal:
@@ -59,6 +71,21 @@ curl -s -X POST http://127.0.0.1:8000/triage \
     ],
     "app_opens_since_renewal": 0
   }'
+```
+
+PowerShell can also send a small request without shell-specific `curl` quoting:
+```powershell
+$ticket = @{
+  id = "T-PS-1"
+  received_at = "2026-09-02T09:14:00+05:30"
+  subject = "Question about my account"
+  body = "Please have support review my account."
+  purchases = @()
+  app_opens_since_renewal = 0
+} | ConvertTo-Json -Depth 6
+
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/triage" `
+  -Method Post -ContentType "application/json" -Body $ticket
 ```
 
 ### Optional Live LLM Mode
@@ -176,13 +203,15 @@ export DHABA_LLM_MODEL="gpt-4o-mini"
 ## Task 3 — Backend Track (`50 tickets/second` Outage Design)
 
 ### 1. Handling `50 tickets/sec` During an Outage Without Falling Over
-Currently implemented in the service:
+Currently implemented in the service (useful for bursts, but not a guarantee of sustained 50 req/s):
 - Non-blocking concurrency cap (`BoundedSemaphore(max_inflight_llm_calls)`) so excess bursts shed immediately instead of piling up memory/threads.
 - Strict per-call timeout (`DHABA_LLM_TIMEOUT_SECONDS`), max `1` repair retry (no retry storms), and a consecutive-failure `CircuitBreaker` that short-circuits calls during upstream outages.
+- On timeout, upstream error, open circuit, or concurrency shedding, the current endpoint returns a schema-valid `200 OK` degraded `TriageResponse` with `degraded: true`, `needs_human: true`, confidence `0.30`, and a safe holding reply. It does not currently queue tickets for later LLM enrichment, so this alone is not a zero-loss ingestion guarantee.
 
-What changes for sustained `50 req/s` production scale:
-- **Decouple ingestion from LLM execution**: `POST /triage` performs fast atomic idempotency claim + deterministic billing/security analysis + immediate deterministic triage, returning either `200 OK` (with `degraded: true, needs_human: true, confidence: 0.30, refund.decision: "pending_human_review" | "none", amount_inr: 0` and a safe language-matched holding `reply_draft`) OR `202 Accepted` queued for background LLM enrichment while an out-of-band worker pool drains tickets within upstream rate limits (token bucket + jitter).
-- **What the caller/user gets while degraded**: A schema-valid response in milliseconds with conservative refund hold (`amount_inr = 0`), human escalation (`needs_human = true`), and a polite holding message in English or Hinglish (`safe_holding_reply`)—zero timeouts, zero dropped tickets, and zero unapproved refunds.
+Design changes required for sustained `50 req/s` production scale:
+- **Durable ingestion before acknowledgment**: move idempotency/ledger storage to PostgreSQL and atomically persist an outbox/job record before acknowledging. Return `202 Accepted` with an opaque job reference only after that commit succeeds; otherwise return an explicit retryable error. A durable queue must retain the original ticket fields needed by a worker, which can include PII: encrypt it, restrict worker access, set a retention/deletion policy, and never copy it into logs.
+- **Bounded worker pool**: separate LLM calls from request handlers, use rate limits, a small bounded retry policy with jitter, lease renewal, and dead-letter handling. The caller receives a `202` job reference while queued; when processing falls back due to an outage, expose a schema-valid degraded result (`needs_human: true`, confidence `0.30`, safe holding reply, refund amount `0`) through the job status/result. No unapproved refund is issued.
+- The current API is synchronous and does not implement this queue/`202` workflow. The proposed design provides durable acceptance rather than promising that an in-memory fallback can never lose work.
 
 ### 2. Storage Sketch (What & Where)
 Locally, the service uses SQLite in WAL mode with two ACID tables:
@@ -190,15 +219,16 @@ Locally, the service uses SQLite in WAL mode with two ACID tables:
   - *Concurrency safety*: `claim_ticket` uses `BEGIN IMMEDIATE` + `ON CONFLICT DO NOTHING` + `attempt_token` fencing (`WHERE ticket_id = ? AND status = 'processing' AND attempt_token = ?`) so a slow/zombie worker cannot overwrite a reclaimed lease or issue a stale refund.
 - **`refund_ledger`**: `id (PK)`, `ticket_id (UNIQUE FK)`, `purchase_id (NOT NULL UNIQUE)`, `decision ('approved')`, `amount_inr (> 0)`, `reason`, `created_at`.
   - *Cross-ticket safety*: Only committed financial approvals enter `refund_ledger`, so `purchase_id NOT NULL UNIQUE` atomically prevents two different tickets from ever refunding the same purchase.
+- `response_json` stores the API response, including the customer-facing reply draft; the idempotency table also stores the caller's ticket ID and a payload hash. The current service does not persist the original subject/body as separate fields. Protect the local database with filesystem access controls and define retention before production use.
 
 At `50 req/s` scale:
 - Move `triage_records` and `refund_ledger` to **PostgreSQL** (`INSERT ... ON CONFLICT`) so row-level locks replace SQLite's single-writer lock.
-- Add a **`triage_jobs`** queue (Redis Streams / SQS / Postgres `SKIP LOCKED`) for async LLM enrichment with lease renewal heartbeats on long-running workers.
-- Keep **no raw PII/ticket prose** in logs and minimize retention in hot operational tables.
+- Add a durable **`triage_jobs`** queue (for example SQS or PostgreSQL `SKIP LOCKED`) for asynchronous LLM enrichment with lease-renewal heartbeats on long-running workers. Store only fields required by the worker, encrypt them, and minimize retention.
+- Keep raw ticket prose and customer/company PII out of logs; production traces should use generated request IDs and non-sensitive operational fields.
 
 ### 3. One Thing Added Now for 3am Debugging
-**Allowlist Structured JSON Logs with `request_id` + `ticket_id` + `attempt_token` + `degraded` + `error_code` + `latency_ms`**:
-- Every request emits one single-line JSON log containing the correlation ID, fence token, degradation state, and sanitized failure code (`circuit_breaker_open`, `concurrency_shed_degraded`, `LLMTimeoutError`, `schema_validation_failed:ValidationError`)—making 3am root-cause grep trivial while strictly guaranteeing zero customer/company PII in logs.
+**Allowlist Structured JSON Logs with `request_id` + `attempt_token` + `degraded` + `error_code` + `latency_ms`**:
+- Every request emits one single-line JSON log containing a generated correlation ID, fence token, degradation state, and sanitized failure code (`circuit_breaker_open`, `concurrency_shed_degraded`, `LLMTimeoutError`, `schema_validation_failed:ValidationError`). Raw ticket IDs are omitted because they are caller-controlled and could themselves contain identifying data.
 
 ---
 
@@ -206,7 +236,9 @@ At `50 req/s` scale:
 
 ### 1. Agents used and code contribution
 
-I mainly used Antigravity with its Gemini-powered coding agent, which wrote approximately 90% of the implementation. I used ChatGPT to understand the requirements, plan the architecture, discuss edge cases and improve my instructions. I reviewed the generated code, ran tests and checked the outputs instead of accepting everything blindly.
+For the original project implementation, I mainly used Antigravity with its Gemini-powered coding agent, which wrote approximately 90% of that implementation. I used ChatGPT to understand the requirements, plan the architecture, discuss edge cases and improve my instructions. I reviewed the generated code, ran tests and checked the outputs instead of accepting everything blindly.
+
+This later engineering audit/fix pass used Copilot SDK in VS Code for focused changes to logging privacy, refund safety, regression tests, and documentation. It preserved the existing implementation; no codebase-wide contribution percentage is claimed for this pass.
 
 ### 2. My best prompt
 

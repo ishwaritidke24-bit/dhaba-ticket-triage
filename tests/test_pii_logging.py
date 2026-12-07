@@ -36,7 +36,7 @@ def test_no_pii_or_company_identifiers_logged_across_all_tickets(
 
     tickets.append(
         {
-            "id": "T-PII-TEST",
+            "id": "rahul.verma@acmecorp.in",
             "received_at": "2026-09-08T10:00:00+05:30",
             "subject": "invoice for Rahul Verma",
             "body": (
@@ -71,6 +71,11 @@ def test_no_pii_or_company_identifiers_logged_across_all_tickets(
     for line in handler.lines:
         parsed = json.loads(line)
         uuid.UUID(parsed["request_id"])
+
+    conflicting_ticket = dict(tickets[-1], body="updated body under the same sensitive ticket ID")
+    conflict_response = client.post("/triage", json=conflicting_ticket)
+    assert conflict_response.status_code == 409
+    assert "rahul.verma@acmecorp.in" not in conflict_response.text
 
     joined_logs = "\n".join(handler.lines)
 

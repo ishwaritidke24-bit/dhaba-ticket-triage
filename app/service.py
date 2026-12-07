@@ -105,7 +105,6 @@ class TriageService:
                 self.logger,
                 event="triage_idempotent_replay",
                 request_id=request_id,
-                ticket_id=ticket.id,
                 mode=self.settings.triage_mode,
                 category=claim.stored_response.category.value,
                 severity=claim.stored_response.severity.value,
@@ -123,10 +122,9 @@ class TriageService:
                 logging.WARNING,
                 event="triage_in_flight_conflict",
                 request_id=request_id,
-                ticket_id=ticket.id,
                 mode=self.settings.triage_mode,
             )
-            raise TicketInFlightError(f"Ticket {ticket.id} is currently being processed")
+            raise TicketInFlightError("Ticket is currently being processed")
 
         if claim.status == ClaimStatus.PAYLOAD_CONFLICT:
             log_triage_event(
@@ -134,11 +132,10 @@ class TriageService:
                 logging.WARNING,
                 event="triage_payload_conflict",
                 request_id=request_id,
-                ticket_id=ticket.id,
                 mode=self.settings.triage_mode,
             )
             raise TicketPayloadConflictError(
-                f"Ticket {ticket.id} was previously submitted with a different payload"
+                "Ticket was previously submitted with a different payload"
             )
 
         assert claim.attempt_token is not None
@@ -215,7 +212,6 @@ class TriageService:
                 self.logger,
                 event="triage_completed",
                 request_id=request_id,
-                ticket_id=ticket.id,
                 mode=self.settings.triage_mode,
                 attempt_token=attempt_token,
                 category=final_response.category.value,
@@ -238,10 +234,9 @@ class TriageService:
                 logging.WARNING,
                 event="triage_stale_fence_aborted",
                 request_id=request_id,
-                ticket_id=ticket.id,
                 attempt_token=attempt_token,
             )
-            raise TicketInFlightError(f"Ticket {ticket.id} lease was superseded by another worker")
+            raise TicketInFlightError("Ticket lease was superseded by another worker")
         except Exception as exc:
             self.repository.mark_failed(ticket.id, attempt_token)
             log_triage_event(
@@ -249,7 +244,6 @@ class TriageService:
                 logging.ERROR,
                 event="triage_failed",
                 request_id=request_id,
-                ticket_id=ticket.id,
                 attempt_token=attempt_token,
                 error_code=type(exc).__name__,
             )

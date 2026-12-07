@@ -216,7 +216,7 @@ class TriageRepository:
                 or int(lock_row["attempt_token"]) != attempt_token
             ):
                 conn.execute("ROLLBACK;")
-                raise StaleFenceError(f"Lost fencing token for ticket {ticket_id}")
+                raise StaleFenceError("Lost fencing token")
 
             if final_response.refund.decision == RefundDecisionType.APPROVED:
                 purchase_id = final_response.refund.target_purchase_id
@@ -287,7 +287,7 @@ class TriageRepository:
             )
             if updated.rowcount != 1:
                 conn.execute("ROLLBACK;")
-                raise StaleFenceError(f"Lost fencing token during final update for {ticket_id}")
+                raise StaleFenceError("Lost fencing token during final update")
 
             conn.execute("COMMIT;")
             return final_response

@@ -31,6 +31,8 @@ class BillingFacts:
     has_recent_failed_with_successful: bool
     has_failed_latest_with_usage: bool
     has_initiated_renewal: bool
+    has_initiated_renewal_after_successful: bool
+    has_failed_renewal_after_successful: bool
     missing_trial_record: bool
     trial_only_with_renewal_opens: bool
 
@@ -81,6 +83,22 @@ def analyze_billing(ticket: TicketIn) -> BillingFacts:
     )
 
     has_initiated_renewal = any(p.type == PurchaseType.RENEWAL for p in initiated)
+    has_initiated_renewal_after_successful = any(
+        p.type == PurchaseType.RENEWAL
+        and (
+            latest_successful_renewal is None
+            or _to_utc(p.at) >= _to_utc(latest_successful_renewal.at)
+        )
+        for p in initiated
+    )
+    has_failed_renewal_after_successful = (
+        latest_successful_renewal is not None
+        and any(
+            p.type == PurchaseType.RENEWAL
+            and _to_utc(p.at) > _to_utc(latest_successful_renewal.at)
+            for p in failed
+        )
+    )
     has_any_trial = any(p.type == PurchaseType.TRIAL for p in ordered)
     missing_trial_record = bool(ordered) and not has_any_trial
     has_any_renewal = any(p.type == PurchaseType.RENEWAL for p in ordered)
@@ -102,6 +120,8 @@ def analyze_billing(ticket: TicketIn) -> BillingFacts:
         has_recent_failed_with_successful=has_recent_failed_with_successful,
         has_failed_latest_with_usage=has_failed_latest_with_usage,
         has_initiated_renewal=has_initiated_renewal,
+        has_initiated_renewal_after_successful=has_initiated_renewal_after_successful,
+        has_failed_renewal_after_successful=has_failed_renewal_after_successful,
         missing_trial_record=missing_trial_record,
         trial_only_with_renewal_opens=trial_only_with_renewal_opens,
     )

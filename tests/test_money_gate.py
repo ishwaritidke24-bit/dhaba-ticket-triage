@@ -150,3 +150,65 @@ def test_ambiguous_multiple_recent_renewals_held_for_human(tmp_path: Path) -> No
     assert resp["refund"]["amount_inr"] == 0
     assert resp["refund"]["target_purchase_id"] is None
     assert resp["needs_human"] is True
+
+
+def test_newer_initiated_renewal_blocks_refund_of_older_success(tmp_path: Path) -> None:
+    ticket = _tickets_by_id()["T-1001"]
+    ticket["purchases"].append(
+        {
+            "id": "pay_A3",
+            "type": "renewal",
+            "amount_inr": 249,
+            "status": "initiated",
+            "at": "2026-09-02T08:00:00+05:30",
+        }
+    )
+    client = TestClient(
+        create_app(
+            Settings(
+                triage_mode="replay",
+                db_path=str(tmp_path / "initiated_after_success.db"),
+                allow_unused_monthly_auto_refund=True,
+            )
+        )
+    )
+
+    response = client.post("/triage", json=ticket)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["refund"]["decision"] == RefundDecisionType.PENDING_HUMAN_REVIEW.value
+    assert body["refund"]["amount_inr"] == 0
+    assert body["needs_human"] is True
+
+
+def test_newer_failed_renewal_blocks_refund_of_older_success(tmp_path: Path) -> None:
+    ticket = _tickets_by_id()["T-1001"]
+    ticket["received_at"] = "2026-09-04T20:00:00+05:30"
+    ticket["purchases"][1]["at"] = "2026-09-03T04:00:00+05:30"
+    ticket["purchases"].append(
+        {
+            "id": "pay_A3",
+            "type": "renewal",
+            "amount_inr": 249,
+            "status": "failed",
+            "at": "2026-09-04T10:00:00+05:30",
+        }
+    )
+    client = TestClient(
+        create_app(
+            Settings(
+                triage_mode="replay",
+                db_path=str(tmp_path / "failed_after_success.db"),
+                allow_unused_monthly_auto_refund=True,
+            )
+        )
+    )
+
+    response = client.post("/triage", json=ticket)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["refund"]["decision"] == RefundDecisionType.PENDING_HUMAN_REVIEW.value
+    assert body["refund"]["amount_inr"] == 0
+    assert body["needs_human"] is True

@@ -23,7 +23,6 @@ _ALLOWED_LOG_FIELDS = frozenset(
     {
         "event",
         "request_id",
-        "ticket_id",
         "mode",
         "category",
         "severity",
